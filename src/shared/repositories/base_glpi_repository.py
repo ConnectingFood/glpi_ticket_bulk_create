@@ -24,8 +24,11 @@ class BaseGLPIRepository:
         return HTTPBasicAuth(self.GLPI_USER_NOVO2, self.GLPI_PASS_NOVO2)
 
     def get_session_token(self):
-        full_url = f"{self.BASE_GLPI_URL}/initSession"
-        result = requests.get(
-            full_url, headers=self.get_auth_header(), auth=self.__get_basic_auth()
-        )
-        self.session_token = result.json().get("session_token")
+        try:
+            full_url = f"{self.BASE_GLPI_URL}/initSession"
+            result = requests.get(
+                full_url, headers=self.get_auth_header(), auth=self.__get_basic_auth()
+            )
+            self.session_token = result.json().get("session_token")
+        except Exception as e:
+            raise Exception(f"Erro ao acessar glpi {result.json()}")

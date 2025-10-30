@@ -45,9 +45,9 @@ class SendgridService:
             response = sg.send(message)
             return response.status_code, response.body, response.headers
         except Exception as e:
-            err_message = f"Erro ao enviar email de:{self._from_email}, para: {to_emails}, assunto: {subject}, conteudo: {html_content}"
+            err_message = f"Erro ao enviar email de:{self._from_email}, para: {to_emails}, assunto: {subject}"
             print(e)
-            return 400, err_message, {}
+            raise Exception(err_message)
     
     def get_attachment(self, attachment_model: AttachmentModel) -> Attachment:
         with open(attachment_model.file_path, 'rb') as f:

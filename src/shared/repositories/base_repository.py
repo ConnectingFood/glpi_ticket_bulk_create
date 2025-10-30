@@ -8,6 +8,7 @@ class BaseRepository:
     def __init__(self, connection: Union[DBConnection, GLPIDBConnection]):
         self.session = connection.get_session()
         self.cursor = connection.get_cursor()
+        self.connection = connection
 
     def _execute_query(self, query: str, commit=False, args=[]) -> None:
         if len(args):
@@ -22,7 +23,13 @@ class BaseRepository:
         return ",".join(["%s" for _ in range(arg_len)])
 
     def execute(self, query: str, commit=False, args=[]) -> None:
-        self._execute_query(query, commit, args)
+        try:
+            self._execute_query(query, commit, args)
+        except Exception as e:
+            raise Exception(f"Erro ao executar query: {query} | no servidor: {self.connection.server}")
 
     def fetch(self, first=False) -> Union[Dict, List]:
-        return self.cursor.fetchone() if first else self.cursor.fetchall()
+        try:
+            return self.cursor.fetchone() if first else self.cursor.fetchall()
+        except Exception as e:
+            raise Exception(f"Erro executar fetch de dados no servidor: {self.connection.server}")
