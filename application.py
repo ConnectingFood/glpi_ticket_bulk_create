@@ -14,7 +14,7 @@ def main(service: TicketService = Provide[Container.ticket_service], org_service
     MODES = ["relatorio", "criar", "sync_osc", "relatorio_sync", "email_renovacao"]
 
     if len(sys.argv) <= 1:
-        print("Necessario informar parametro: relatorio ou criar")
+        print("Necessario informar parametro: modo")
         exit()
 
     try:
@@ -35,9 +35,13 @@ def main(service: TicketService = Provide[Container.ticket_service], org_service
         exit("""Parametros invalidos.
 A execucao deve conter os seguintes parametros:
     python application.py <modo> <cnpj cliente com pontuacao> <mes de apuracao>
+    python application.py email_renovacao [resend|sendgrid]
 Modos disponiveis:
     - relatorio: Gera um relatorio com os dados que dos clientes que nao doaram
     - criar: Cria os chamados no glpi para os clientes que nao doaram
+    - sync_osc: Sincroniza OSCs do banco para o GLPI
+    - relatorio_sync: Gera relatorio de OSCs somente no GLPI
+    - email_renovacao: Envia emails de renovacao (padrao: resend)
         """)
 
     if mode == "relatorio":
@@ -49,7 +53,12 @@ Modos disponiveis:
     if mode == "relatorio_sync":
         org_service.orgs_glpi_report()
     if mode == "email_renovacao":
-        org_service.send_renovation_email()
+        provider = "resend"
+        if len(args) > 1:
+            provider = args[1].lower()
+        if provider not in ["resend", "sendgrid"]:
+            exit("Parametros invalidos. Provedor de email deve ser resend ou sendgrid.")
+        org_service.send_renovation_email(provider=provider)
 
 if __name__ == '__main__':
     container = containers.init_app()

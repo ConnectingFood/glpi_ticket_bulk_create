@@ -1,6 +1,5 @@
 from typing import List, Tuple, Union
 from datetime import datetime
-from http.client import HTTPMessage
 from logging import Logger
 import pandas
 from jinja2 import Environment, PackageLoader, select_autoescape, Template
@@ -15,19 +14,22 @@ from src.domain.orgs.models.org_model import (
 from src.domain.orgs.models.glpi_org_model import GLPIOrgModel
 from src.domain.tickets.repositories.ticket_glpi_repository import TicketGLPIRepository
 from src.shared.services.sendgrid_service import SendgridService
+from src.shared.services.resend_service import ResendService
 from src.shared.models.sendgrid_attachment_model import AttachmentModel
 from src.domain.tickets.models.ticket_model import CreateTicketModel
 
 
 class OrgService:
 
-    def __init__(self, repository: OrgRepository, glpi_repository: TicketGLPIRepository, org_glpi_db_repository: OrgGLPIDBRepository, sendgrid_service: SendgridService, logger: Logger):
+    def __init__(self, repository: OrgRepository, glpi_repository: TicketGLPIRepository, org_glpi_db_repository: OrgGLPIDBRepository, sendgrid_service: SendgridService, resend_service: ResendService, logger: Logger):
         self.repository = repository
         self.glpi_repository = glpi_repository
         self.sendgrid_service = sendgrid_service
+        self.resend_service = resend_service
         self.org_glpi_db_repository = org_glpi_db_repository
         self.logger = logger
         self.CHUNK_SIZE = 30
+        self.EMAIL_PROVIDERS = ["resend", "sendgrid"]
         self.jinja_env = Environment(
             loader=PackageLoader("src.shared"),
             autoescape=select_autoescape()
@@ -63,10 +65,13 @@ class OrgService:
         df.to_excel(report_name)
         self.logger.debug(f"Relatorio gerado com nome de {report_name}.")
 
-    def __sanitaze_glpi_emails__(self, list_dirty_emails: List[Tuple[int, str]]) -> List[Tuple[int, Union[list, str]]]:
+    def __sanitaze_glpi_emails__(self, list_dirty_emails: List[Tuple[int, Union[str, None]]]) -> List[Tuple[int, Union[list, str, None]]]:
 
         list_clean_email = []
         for glpi_id, dirty_email in list_dirty_emails:
+            if not dirty_email:
+                list_clean_email.append((glpi_id, None))
+                continue
 
             if ";" in dirty_email:
                 dirty_email = [email.replace(" ", "") for email in dirty_email.split(";")]
@@ -74,27 +79,53 @@ class OrgService:
             list_clean_email.append((glpi_id, dirty_email))
         return list_clean_email
     
-    def format_email_renovation_model(self, target_entities: List[OrgRenovationEmailModel], glpi_org_list: Tuple[List[int], List[str]], clean_emails: List[Union[str, list]]) -> List[OrgRenovationEmailModel]:
+    def format_email_renovation_model(self, target_entities: List[OrgRenovationEmailModel], glpi_org_list: Tuple[List[int], List[str]], clean_emails: List[Tuple[int, Union[list, str, None]]]) -> List[OrgRenovationEmailModel]:
         glpi_org_id_list, glpi_org_cnpj_list = glpi_org_list
         for glpi_org_id, glpi_org_cnpj in zip(glpi_org_id_list, glpi_org_cnpj_list):
-            entity_model = list(filter(lambda x: x.cnpj == glpi_org_cnpj, target_entities))[0]
-            glpi_emails = list(filter(lambda x: x[0] == glpi_org_id, clean_emails))[0]
+            entity_model = next((entity for entity in target_entities if entity.cnpj == glpi_org_cnpj), None)
+            if not entity_model:
+                self.logger.warning(f"OSC nao encontrada para cnpj={glpi_org_cnpj}, pulando.")
+                continue
+            glpi_emails = next((email for email in clean_emails if email[0] == glpi_org_id), None)
+            if not glpi_emails:
+                self.logger.warning(f"Email nao encontrado no GLPI para entidade_id={glpi_org_id}, pulando.")
+                continue
             entity_model.glpi_id = glpi_org_id
             entity_model.glpi_email = glpi_emails[1]
         return target_entities
     
-    def send_renovation_email(self):
+    def send_renovation_email(self, provider: str = "resend"):
         template = self.jinja_env.get_template("email_renovacao_gpa.html")
         attachments = [
             AttachmentModel(file_name="Meu_Portal.pdf", file_path="src/shared/attachments/Meu_Portal.pdf", file_type="application/pdf"), 
             AttachmentModel(file_name="Formulario_de_Cadastro_GPA.docx", file_path="src/shared/attachments/Formulario_de_Cadastro_GPA.docx", file_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         ]
 
+        provider = (provider or "resend").lower()
+        if provider not in self.EMAIL_PROVIDERS:
+            raise Exception(f"Provedor de email invalido: {provider}")
+
         list_org_renovation_email_model = self.get_entity_emails()
+        summary = {
+            "total": len(list_org_renovation_email_model),
+            "sent": 0,
+            "skipped_no_email": 0,
+        }
         for org_renovation_email_model in list_org_renovation_email_model:
-            _, _, sendgrid_headers = self.send_email(org_renovation_email_model, template, attachments)
+            if not org_renovation_email_model.glpi_email:
+                summary["skipped_no_email"] += 1
+                self.logger.warning(
+                    f"OSC sem email no GLPI, pulando envio. entidade_id={org_renovation_email_model.id} cnpj={org_renovation_email_model.cnpj}"
+                )
+                continue
+            message_id = self.send_email(org_renovation_email_model, template, attachments, provider=provider)
+            summary["sent"] += 1
             self.create_email_renovation_ticket(org_renovation_email_model)
-            self.repository.update_email_renovation_due_date(org_renovation_email_model.id, sendgrid_headers.get("X-MESSAGE-ID"), org_renovation_email_model.glpi_ticket_id, org_renovation_email_model.data_vencimento)
+            self.repository.update_email_renovation_due_date(org_renovation_email_model.id, message_id, org_renovation_email_model.glpi_ticket_id, org_renovation_email_model.data_vencimento)
+
+        self.logger.info(
+            f"Resumo email_renovacao: total={summary['total']} enviados={summary['sent']} sem_email={summary['skipped_no_email']} provider={provider}"
+        )
 
     def create_email_renovation_ticket(self, org_renovation_model: OrgRenovationEmailModel) -> None:
         email_renovation_create_ticket_model = self.format_email_renovation_ticket_model(org_renovation_model)
@@ -117,13 +148,28 @@ class OrgService:
         }
         return CreateTicketModel(**formatted_dict)
 
-    def send_email(self, org_renovation_email_model: OrgRenovationEmailModel, template: Template, attachments: List[AttachmentModel]) -> Tuple[int, str, HTTPMessage]:
+    def send_email(self, org_renovation_email_model: OrgRenovationEmailModel, template: Template, attachments: List[AttachmentModel], provider: str = "resend") -> str:
         dict_org_renovation_email = org_renovation_email_model.model_dump()
-        return self.sendgrid_service.send_email(
-            org_renovation_email_model.glpi_email,
-            f"URGENTE: está prestes a vencer o cadastro da {org_renovation_email_model.titulo} no programa de doação de alimentos do Mercado Extra/Pão de Açúcar",
-            template.render({"shops" : dict_org_renovation_email.get("shops")}), attachments
-        )
+        subject = f"URGENTE: está prestes a vencer o cadastro da {org_renovation_email_model.titulo} no programa de doação de alimentos do Mercado Extra/Pão de Açúcar"
+        html_content = template.render({"shops": dict_org_renovation_email.get("shops")})
+        provider = (provider or "resend").lower()
+        if provider == "sendgrid":
+            _, _, sendgrid_headers = self.sendgrid_service.send_email(
+                org_renovation_email_model.glpi_email,
+                subject,
+                html_content,
+                attachments
+            )
+            return sendgrid_headers.get("X-MESSAGE-ID")
+        if provider == "resend":
+            _, _, message_id = self.resend_service.send_email(
+                org_renovation_email_model.glpi_email,
+                subject,
+                html_content,
+                attachments
+            )
+            return message_id
+        raise Exception(f"Provedor de email invalido: {provider}")
 
     def get_entity_emails(self) -> List[OrgRenovationEmailModel]:
         target_entities = self.repository.get_org_to_send_email()
@@ -134,7 +180,11 @@ class OrgService:
             exit()
         target_entities = self.load_entity_shops(target_entities)
         target_entities_cnpj = list(map(lambda x: x.cnpj, target_entities))
-        glpi_org_id_list, glpi_org_cnpj_list = self.glpi_repository.get_entity_id_by_cnpj(target_entities_cnpj)
+        glpi_org_result = self.glpi_repository.get_entity_id_by_cnpj(target_entities_cnpj)
+        if not glpi_org_result:
+            self.logger.warning("Nenhuma entidade encontrada no GLPI para envio de emails.")
+            return []
+        glpi_org_id_list, glpi_org_cnpj_list = glpi_org_result
         glpi_org_emails = self.glpi_repository.get_entity_email_by_id(glpi_org_id_list)
         clean_emails = self.__sanitaze_glpi_emails__(glpi_org_emails)
 

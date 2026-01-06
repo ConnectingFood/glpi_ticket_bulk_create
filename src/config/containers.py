@@ -12,6 +12,7 @@ from src.shared.services.base_logger import BaseLogger
 from src.config.db import DBConnection
 from src.config.glpi_db import GLPIDBConnection
 from src.shared.services.sendgrid_service import SendgridService
+from src.shared.services.resend_service import ResendService
 
 class Container(containers.DeclarativeContainer):
     config = providers.Configuration()
@@ -24,6 +25,13 @@ class Container(containers.DeclarativeContainer):
         SendgridService,
         sendgrid_key=config.SENDGRID_API_KEY,
         from_email=config.SENDGRID_FROM_EMAIL,
+    )
+
+    resend_service = providers.Factory(
+        ResendService,
+        resend_key=config.RESEND_API_KEY,
+        from_email=config.MAIL_FROM,
+        from_name=config.MAIL_FROM_NAME,
     )
 
     db = providers.Singleton(
@@ -77,6 +85,7 @@ class Container(containers.DeclarativeContainer):
         glpi_repository=ticket_glpi_repository,
         org_glpi_db_repository=org_glpi_db_repository,
         sendgrid_service=sendgrid_service,
+        resend_service=resend_service,
         logger=logger
     )
 
